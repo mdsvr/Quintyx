@@ -56,6 +56,11 @@ class GuardianAgent:
         safe_allocation(float): Approved position size (0.0 if blocked)
     """
 
+    def __init__(self, risk=None, guardian=None):
+        # Rule sets default to config.json; the backtester injects tuned ones
+        self._risk = risk if risk is not None else _RISK
+        self._guardian = guardian if guardian is not None else _GUARDIAN
+
     def evaluate(self, action, confidence, entry_price, stop_loss, targets, allocation_pct, atr):
         """
         Runs all safety checks on a proposed trade in sequence.
@@ -82,7 +87,7 @@ class GuardianAgent:
         # ── Rule 1: Minimum Confidence Gate ───────────────────────────────────
         # If the AI isn't confident enough, block the trade.
         # Default threshold: 0.55 (55%) — set in config.json
-        min_conf = _GUARDIAN.get("confidence_threshold", 0.55)
+        min_conf = self._guardian.get("confidence_threshold", 0.55)
         if confidence < min_conf:
             reason = f"BLOCKED: Confidence {confidence:.2f} below minimum {min_conf:.2f}. Forcing HOLD."
             logger.warning(f"[Guardian] {reason}")
@@ -105,7 +110,7 @@ class GuardianAgent:
         # ── Rule 3: Allocation Cap ────────────────────────────────────────────
         # Never put more than the maximum allowed % of the portfolio in one trade.
         # Default cap: 10% — set in config.json
-        max_alloc = _RISK.get("allocation_pct", 10.0)
+        max_alloc = self._risk.get("allocation_pct", 10.0)
         safe_alloc = max(0.0, min(allocation_pct, max_alloc))
         if allocation_pct > max_alloc:
             logger.warning(
@@ -121,7 +126,7 @@ class GuardianAgent:
 
         if risk > 0:
             rr_ratio = reward / risk
-            min_rr   = _RISK.get("risk_reward_ratio_min", 2.0)
+            min_rr   = self._risk.get("risk_reward_ratio_min", 2.0)
             if rr_ratio < min_rr:
                 reason = (
                     f"BLOCKED: Risk-Reward ratio {rr_ratio:.2f} is below minimum {min_rr}. "
@@ -139,7 +144,8 @@ class GuardianAgent:
 # This function keeps that import working without changing main.py.
 
 def run_guardian_checks(action, confidence, atr_percentile, allocation,
-                        entry_price, stop_loss, atr_val=None, target=None):
+                        entry_price, stop_loss, atr_val=None, target=None,
+                        risk_rules=None, guardian_rules=None):
     """
     Wrapper that adapts main.py's argument shape to GuardianAgent.evaluate().
 
@@ -152,6 +158,7 @@ def run_guardian_checks(action, confidence, atr_percentile, allocation,
         stop_loss      (float): Stop-loss price
         atr_val        (float): OPTIONAL — actual ATR value in price units.
                                 If not provided, estimated from atr_percentile.
+        risk_rules, guardian_rules (dict): OPTIONAL — rule overrides (default: config.json sections).
         target         (float): OPTIONAL — the caller's real target price.
                                 Without it the RR check can only measure a
                                 synthesised 2R target, i.e. it always passes.
@@ -161,7 +168,7 @@ def run_guardian_checks(action, confidence, atr_percentile, allocation,
             status          "APPROVED" or "REJECTED"
             safe_allocation the allocation after the Rule 3 cap is applied
     """
-    guardian = GuardianAgent()
+    guardian_agent = GuardianAgent(risk=risk_rules, guardian=guardian_rules)
 
     if target is None:
         # No real target supplied — synthesise entry ± 2R. This makes Rule 4
@@ -218,7 +225,7 @@ def run_guardian_checks(action, confidence, atr_percentile, allocation,
         atr = atr_percentile * entry_price * 0.01
         logger.debug(f"[Guardian] Using estimated ATR={atr:.2f} (real ATR not provided)")
 
-    status, reason, safe_alloc = guardian.evaluate(
+    status, reason, safe_alloc = guardian_agent.evaluate(
         action=action,
         confidence=confidence,
         entry_price=entry_price,

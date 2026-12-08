@@ -11,11 +11,9 @@ from datetime import datetime, timezone
 from logger import get_logger
 from data_layer.live_market_feed import fetch_ohlcv
 from indicator_engine.feature_engine import compute_features
-from fusion_engine.strategy_engine import generate_signals
-from fusion_engine.confidence import compute_confidence
-from fusion_engine.regime import classify_regime
+from decision import decide, current_htf_trend
+from model_config import model_cfg
 from validator import validate_prediction
-from guardian import run_guardian_checks
 from reasoning_engine.llm_reasoner import LLMRouter
 from execution_agent import ExecutionAgent
 
@@ -81,79 +79,28 @@ def run(symbol, mode="SAFE", allow_network=False, precomputed_df=None):
         logger.error("[Error] Aborting cycle: DataFrame empty after feature computation. Not enough valid data.")
         return None
 
-    # --- Step 3: Intelligence & Regime Detection ---
-    # Determine the current market 'vibe' (Trending vs Mean Reverting)
-    regime, hurst_value = classify_regime(df)
+    # --- Steps 3-6: Decision (regime, signals, confidence, direction, risk, Guardian) ---
+    # One pure function shared with the backtester, so what is tested is what runs.
+    mcfg = model_cfg(config)
+    htf_trend = None
+    if mcfg["mtf"]["enabled"]:
+        htf_trend = current_htf_trend(df['close'], mcfg["mtf"])
+    d = decide(df, config, htf_trend=htf_trend)
+    regime, hurst_value = d["regime"], d["hurst"]
+    signals, confidence = d["signals"], d["confidence"]
+    atr_percentile = d["atr_percentile"]
+    action, allocation = d["action"], d["allocation"]
+    entry_price, stop_loss, target = d["entry_price"], d["stop_loss"], d["target"]
+    status, reason = d["guardian_status"], d["guardian_reason"]
+
     logger.info(f"[Intelligence] Market Context: {regime} (Hurst: {hurst_value})")
-
-    # Generate signals based on the detected regime
-    signals = generate_signals(df, regime)
     logger.info(f"[Signals] Technical Signals: {signals}")
-
-    # Determine volatility context (ATR Percentile)
-    atr_series = df['atr']
-    atr_percentile = float(atr_series.rank(pct=True).iloc[-1])
     logger.info(f"[Analysis] Volatility Context: ATR Percentile is {atr_percentile:.3f}")
-
-    # Calculate overall signal confidence
-    confidence = compute_confidence(signals, regime, atr_percentile)
-    logger.info(f"[Confidence] Score: {confidence:.3f}")
-
-    # --- Step 4: Primary Strategy Decision ---
-    # First pass: Choose action based on net indicators
-    if confidence < config["guardian"]["confidence_threshold"]:
-        # If indicators are muddy or confidence is low, we always HOLD
-        action = "HOLD"
-        allocation = 0.0
-    else:
-        # Sum signals (e.g. +1 Trend, +0.5 Momentum = 1.5 total score)
-        direction_score = sum(signals.values())
-        action = "BUY" if direction_score > 0 else "SELL" if direction_score < 0 else "HOLD"
-        allocation = config["risk"]["allocation_pct"] if action != "HOLD" else 0.0
-
-    # --- Step 5: Risk Level Computation (Stops/Targets) ---
-    latest_bar = df.iloc[-1]
-    entry_price = float(latest_bar['close'])
-    atr_val = float(latest_bar['atr'])
-
-    # Multiplier-based stops (config-driven)
-    stop_dist = config["risk"]["stop_loss_atr_multiplier"] * atr_val
-    target_dist = config["risk"]["target_atr_multiplier"] * atr_val
-
-    if action == "BUY":
-        stop_loss = entry_price - stop_dist
-        target = entry_price + target_dist
-    elif action == "SELL":
-        stop_loss = entry_price + stop_dist
-        target = entry_price - target_dist
-    else:
-        # Defaults for HOLD
-        stop_loss = entry_price
-        target = entry_price
-        
+    logger.info(f"[Confidence] Score: {confidence:.3f} | Direction score: {d['direction_score']:+.3f}")
     logger.info(f"[Strategy] Proposal: {action} @ {entry_price:.2f} | Stop: {stop_loss:.2f}")
-
-    # --- Step 6: The Guardian (Final Safety Gate) ---
-    # Guardian checks risk levels, volatility, and confidence before approving a trade
-    status, reason, safe_allocation = run_guardian_checks(
-        action=action,
-        confidence=confidence,
-        atr_percentile=atr_percentile,
-        allocation=allocation,
-        entry_price=entry_price,
-        stop_loss=stop_loss,
-        atr_val=atr_val,          # Pass real ATR (not approximated from percentile)
-        target=target             # Pass the real target, or Rule 4 grades its own homework
-    )
     logger.info(f"[Guardian] Gatekeeper -> Status: {status} | Reason: {reason}")
-
     if status == "REJECTED":
-        action = "HOLD"
-        allocation = 0.0
         logger.info("[Guardian] Vetoed the trade. Reverting to HOLD.")
-    else:
-        # Honour the Guardian's allocation cap instead of discarding it
-        allocation = safe_allocation
 
     # --- Step 7: Descriptive Reasoning (LLM or Fallback) ---
     # Pass raw indicator values so explanation_builder produces per-indicator narratives

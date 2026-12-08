@@ -1,26 +1,19 @@
-yfinance
-pandas
-numpy
-python-dotenv
-jsonschema
-requests
-aiohttp
+# Core runtime + tests (pinned; CI uses exactly this file)
+yfinance==0.2.54
+pandas==2.2.3
+numpy==2.1.3
+python-dotenv==1.0.1
+jsonschema==4.23.0
+requests==2.32.3
+aiohttp==3.11.11
 
 # API + dashboard
-fastapi
-uvicorn
-flask
-
-# Cache (optional at runtime — falls back to an in-memory dict)
-redis
-
-# Market data / execution
-fyers-apiv3
-alpaca-trade-api
-
-# LLM reasoning (all optional — deterministic fallback if absent)
-google-genai
-openai
+fastapi==0.115.6
+uvicorn==0.34.0
+flask==3.1.0
 
 # Tests
-pytest
+pytest==8.3.4
+
+# Optional integrations (Redis cache, Fyers data, Alpaca paper orders, LLM reasoning)
+# live in requirements-optional.txt.

@@ -69,7 +69,12 @@ class ExecutionAgent:
 
         # Only initialize the trading connection if network access is explicitly allowed
         # AND the Alpaca library is installed
-        if allow_network and REST:
+        if allow_network and REST and "paper" not in (Config.ALPACA_BASE_URL or ""):
+            # Paper mode is decided by this endpoint, not by config.json. Refuse anything else.
+            logger.error(
+                f"Execution DISABLED: ALPACA_BASE_URL={Config.ALPACA_BASE_URL!r} is not a paper endpoint."
+            )
+        elif allow_network and REST:
             self.api = REST(
                 key_id=Config.ALPACA_API_KEY,
                 secret_key=Config.ALPACA_SECRET_KEY,

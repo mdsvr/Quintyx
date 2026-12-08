@@ -26,6 +26,8 @@ import pandas as pd
 import json
 import os
 
+from model_config import model_cfg as _model_cfg
+
 # ── Load config ────────────────────────────────────────────────────────────────
 _CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "config.json")
 def _load_config():
@@ -41,13 +43,19 @@ def _load_config():
 _cfg, _risk = _load_config()
 
 
-def generate_signals(df: pd.DataFrame, regime: str = None) -> dict:
+def _valid(*vals) -> bool:
+    """True when every value is a real number (not None / NaN)."""
+    return all(v is not None and not pd.isna(v) for v in vals)
+
+
+def generate_signals(df: pd.DataFrame, regime: str = None, cfg: dict = None) -> dict:
     """
     Generates 5 trading signals from the latest candle's computed indicators.
 
     Args:
         df     (DataFrame): Output of feature_engine.compute_features()
         regime (str):       Market regime — accepted for compatibility, not used here
+        cfg    (dict):      Optional full config (uses its "model.signals" section)
 
     Returns:
         dict: 5 signal values, e.g.:
@@ -57,6 +65,7 @@ def generate_signals(df: pd.DataFrame, regime: str = None) -> dict:
     if df.empty or len(df) == 0:
         return {}
     
+    scfg = _model_cfg(cfg)["signals"]
     latest = df.iloc[-1]   # Only need the most recent candle
     signals = {}
 
@@ -67,16 +76,23 @@ def generate_signals(df: pd.DataFrame, regime: str = None) -> dict:
     ema_50  = latest.get('ema_50')
     ema_200 = latest.get('ema_200')
 
-    if None in (close, ema_50, ema_200) or pd.isna(close) or pd.isna(ema_50) or pd.isna(ema_200):
+    if not _valid(close, ema_50, ema_200):
         signals['trend'] = 0
     else:
         close, ema_50, ema_200 = float(close), float(ema_50), float(ema_200)
         if close > ema_50 and ema_50 > ema_200:
-            signals['trend'] = 1    # Perfect bull alignment: price > EMA50 > EMA200
+            direction = 1       # Perfect bull alignment: price > EMA50 > EMA200
         elif close < ema_50 and ema_50 < ema_200:
-            signals['trend'] = -1   # Perfect bear alignment: price < EMA50 < EMA200
+            direction = -1      # Perfect bear alignment: price < EMA50 < EMA200
         else:
-            signals['trend'] = 0    # EMAs crossing or mixed — no clear trend
+            direction = 0       # EMAs crossing or mixed — no clear trend
+
+        if scfg["trend_mode"] == "graded" and direction != 0 and ema_200 > 0:
+            # Strength grows with the EMA50/EMA200 gap, reaching ±1 at trend_gap_scale
+            gap = abs(ema_50 - ema_200) / ema_200
+            signals['trend'] = float(round(direction * min(1.0, gap / scfg["trend_gap_scale"]), 3))
+        else:
+            signals['trend'] = direction
 
     # ── Signal 2: MOMENTUM ────────────────────────────────────────────────────
     # Combines MACD crossover (60%) and RSI level (40%).
@@ -85,7 +101,7 @@ def generate_signals(df: pd.DataFrame, regime: str = None) -> dict:
     macd       = latest.get('macd')
     macd_sig   = latest.get('macd_signal')
 
-    if None in (rsi, macd, macd_sig) or pd.isna(rsi) or pd.isna(macd) or pd.isna(macd_sig):
+    if not _valid(rsi, macd, macd_sig):
         signals['momentum'] = 0
     else:
         # RSI component: graded signal based on distance from neutral (50)
@@ -115,7 +131,7 @@ def generate_signals(df: pd.DataFrame, regime: str = None) -> dict:
     bb_upper = latest.get('bb_upper', None)
     bb_lower = latest.get('bb_lower', None)
 
-    if close is not None and bb_upper is not None and bb_lower is not None:
+    if _valid(close, bb_upper, bb_lower):
         if close > bb_upper:
             signals['mean_reversion'] = -1   # Above upper band = overextended (sell)
         elif close < bb_lower:
@@ -135,7 +151,7 @@ def generate_signals(df: pd.DataFrame, regime: str = None) -> dict:
     #   Flat OBV = no conviction from volume → 0 neutral
     obv_slope = latest.get('obv_slope', None)
 
-    if obv_slope is not None:
+    if _valid(obv_slope):
         if obv_slope > 0:
             signals['volume'] = 1    # Volume flowing in = buyers in control
         elif obv_slope < 0:
@@ -154,10 +170,10 @@ def generate_signals(df: pd.DataFrame, regime: str = None) -> dict:
     # StochRSI 0.2–0.8 → neutral zone → 0
     stoch_rsi = latest.get('stoch_rsi', None)
 
-    if stoch_rsi is not None:
-        if stoch_rsi > 0.8:
+    if _valid(stoch_rsi):
+        if stoch_rsi > scfg['stoch_upper']:
             signals['stoch_rsi'] = -1   # Extremely overbought
-        elif stoch_rsi < 0.2:
+        elif stoch_rsi < scfg['stoch_lower']:
             signals['stoch_rsi'] = 1    # Extremely oversold
         else:
             signals['stoch_rsi'] = 0    # Neutral

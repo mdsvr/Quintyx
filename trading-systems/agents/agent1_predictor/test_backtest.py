@@ -254,3 +254,49 @@ def test_config_has_no_contradictory_paper_flags():
     assert "paper_trade" not in cfg["execution"]
     assert cfg["execution"]["execution_mode"] == "paper"
     assert model_cfg(cfg)["direction_mode"] == "weighted"
+
+
+# ── Segment sealing, calibration neutrality, explanation consistency ─────────
+
+def test_simulate_trade_never_passes_segment_limit():
+    o, h, l, c = _arrays([100] * 8, [101] * 8, [99] * 8, [100] * 8)   # never hits stop/target
+    t = simulate_trade(o, h, l, c, 2, 1, 5, 10, BT, limit=4)
+    assert t["exit_idx"] == 4 and t["reason"] == "time"
+    # A price spike after the limit must not influence the outcome
+    h2 = h.copy()
+    h2[6] = 500
+    assert simulate_trade(o, h2, l, c, 2, 1, 5, 10, BT, limit=4)["net_return"] == t["net_return"]
+
+
+def test_trades_stay_inside_segment():
+    data = PreparedData(make_candles())
+    cfg = load_config()
+    set_path(cfg, "guardian.confidence_threshold", 0.3)    # trade often
+    end = len(data.df) // 2
+    res = run_backtest(data, cfg, 0, end)
+    assert res["trades"], "expected trades with a low threshold"
+    assert all(t["exit_idx"] <= end - 1 for t in res["trades"])
+    assert all(s["idx"] < end - 1 for s in res["samples"])
+
+
+def test_calibration_knots_do_not_change_trades():
+    data = PreparedData(make_candles())
+    plain = load_config()
+    set_path(plain, "guardian.confidence_threshold", 0.3)
+    cal = copy.deepcopy(plain)
+    set_path(cal, "model.calibration", {"x": [0.0, 1.0], "y": [0.1, 0.4]})
+    a, b = run_backtest(data, plain), run_backtest(data, cal)
+    assert [(t["entry_idx"], t["direction"]) for t in a["trades"]] == \
+           [(t["entry_idx"], t["direction"]) for t in b["trades"]]
+
+
+def test_explanation_follows_the_engine_action():
+    from reasoning_engine.explanation_builder import build_explanation
+    sig = {"trend": 1, "momentum": 0.0, "mean_reversion": -1, "volume": 0, "stoch_rsi": -1}
+    for action in ("BUY", "SELL", "HOLD"):
+        text = build_explanation(sig, "trending", 50, 0, 0, 0.5, 0.5, confidence=0.8, action=action)
+        assert f"Action: {action}" in text or action == "HOLD" and "HOLD" in text
+        if action == "BUY":
+            assert "SELL" not in text
+        if action == "SELL":
+            assert "BUY" not in text

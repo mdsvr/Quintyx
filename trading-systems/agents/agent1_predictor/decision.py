@@ -83,6 +83,9 @@ def decide(df: pd.DataFrame, config: dict, htf_trend: int = None, atr_window: in
     signals = generate_signals(df, regime, config)
     atr_pct = atr_percentile(df, atr_window)
     raw_conf = compute_confidence(signals, regime, atr_pct, config)
+    # Calibration is for reporting only. Trading is gated on RAW confidence, the
+    # scale guardian.confidence_threshold was tuned on, so adding calibration
+    # knots can never change which trades are taken.
     confidence = apply_calibration(raw_conf, config)
     direction_score = weighted_direction(signals, regime, config)
 
@@ -93,7 +96,7 @@ def decide(df: pd.DataFrame, config: dict, htf_trend: int = None, atr_window: in
     target_dist = risk["target_atr_multiplier"] * atr_val
 
     action, allocation = "HOLD", 0.0
-    if confidence >= guard["confidence_threshold"]:
+    if raw_conf >= guard["confidence_threshold"]:
         action = "BUY" if direction_score > 0 else "SELL" if direction_score < 0 else "HOLD"
         if action != "HOLD":
             allocation = size_allocation(risk["allocation_pct"], atr_val, entry_price, mcfg["sizing"])
@@ -111,7 +114,7 @@ def decide(df: pd.DataFrame, config: dict, htf_trend: int = None, atr_window: in
         stop_loss = target = entry_price
 
     status, reason, safe_alloc = run_guardian_checks(
-        action=action, confidence=confidence, atr_percentile=atr_pct,
+        action=action, confidence=raw_conf, atr_percentile=atr_pct,
         allocation=allocation, entry_price=entry_price, stop_loss=stop_loss,
         atr_val=atr_val, target=target, risk_rules=risk, guardian_rules=guard,
     )

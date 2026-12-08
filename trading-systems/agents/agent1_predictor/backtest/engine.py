@@ -9,6 +9,9 @@ No-lookahead rules:
     sliced to a fixed window).
   * The order is filled at the OPEN of bar i+1, never at the close that
     produced the signal.
+  * Trades are force-closed at the segment's last bar (end-1), so a train or
+    tuning segment never scores outcomes with prices from the test/hold-out
+    that follows it.
   * Stops/targets are checked against bar highs/lows from the fill bar on; if
     a bar touches both, the stop is assumed to hit first (pessimistic).
   * Higher-timeframe trend only uses higher bars that had completed by bar i.
@@ -71,9 +74,15 @@ def check_no_lookahead(raw: pd.DataFrame, probes: int = 5, tol: float = 1e-9) ->
     return True
 
 
-def simulate_trade(o, h, l, c, i, direction, stop_dist, target_dist, bt):
-    """Fill at open[i+1] and walk forward. Returns a trade dict or None."""
-    n = len(c)
+def simulate_trade(o, h, l, c, i, direction, stop_dist, target_dist, bt, limit=None):
+    """
+    Fill at open[i+1] and walk forward. Returns a trade dict or None.
+
+    `limit` is the last bar index the trade may use (the segment's final bar);
+    an open trade is closed there, so no outcome ever depends on bars beyond
+    the segment it was opened in.
+    """
+    n = len(c) if limit is None else min(len(c), limit + 1)
     j = i + 1
     if j >= n or direction == 0 or stop_dist <= 0:
         return None
@@ -133,9 +142,9 @@ def run_backtest(data: PreparedData, config: dict, start: int = 0, end: int = No
         # Hypothetical outcome of following the model's direction, gated or not
         sign = 1 if d["direction_score"] > 0 else -1 if d["direction_score"] < 0 else 0
         if sign and d["raw_confidence"] > 0:
-            sim = simulate_trade(o, h, l, c, i, sign, d["stop_dist"], d["target_dist"], bt)
+            sim = simulate_trade(o, h, l, c, i, sign, d["stop_dist"], d["target_dist"], bt, limit=end - 1)
             if sim is not None:
-                fwd = min(i + 1 + horizon, len(c) - 1)
+                fwd = min(i + 1 + horizon, end - 1)
                 samples.append({
                     "idx": i, "confidence": d["raw_confidence"], "win": int(sim["net_return"] > 0),
                     "net_return": sim["net_return"], "regime": d["regime"],
@@ -145,7 +154,7 @@ def run_backtest(data: PreparedData, config: dict, start: int = 0, end: int = No
         if i <= busy_until or d["action"] == "HOLD":
             continue
         action_dir = 1 if d["action"] == "BUY" else -1
-        t = simulate_trade(o, h, l, c, i, action_dir, d["stop_dist"], d["target_dist"], bt)
+        t = simulate_trade(o, h, l, c, i, action_dir, d["stop_dist"], d["target_dist"], bt, limit=end - 1)
         if t is None:
             continue
         t.update(confidence=d["confidence"], allocation=d["allocation"], regime=d["regime"])

@@ -253,14 +253,30 @@ def _classify_trend(trend_signal: int) -> str:
 
 # ── Conclusion Builder ─────────────────────────────────────────────────────────
 
-def _build_conclusion(signals: dict, confidence: float) -> str:
+def _build_conclusion(signals: dict, confidence: float, action: str = None) -> str:
     """Synthesises a single-sentence conclusion from the overall signal picture."""
     direction_sum = sum(signals.values())
+    if action in ("BUY", "SELL", "HOLD"):
+        # The engine's real decision (regime-weighted) wins over the raw signal sum
+        if action == "HOLD":
+            return (
+                "Indicators do not give a decisive, sufficiently confident direction. "
+                "A HOLD stance is prudent until signals align more decisively."
+            )
+        direction_sum = 1 if action == "BUY" else -1
     bull_count    = sum(1 for v in signals.values() if v > 0)
     bear_count    = sum(1 for v in signals.values() if v < 0)
     total         = len(signals)
 
-    if confidence < 0.45:
+    if action in ("BUY", "SELL"):
+        strength = "strong" if confidence > 0.72 else "moderate"
+        side, aligned = ("bullish", bull_count) if action == "BUY" else ("bearish", bear_count)
+        return (
+            f"Regime-weighted interpretation indicates {strength} {side} bias "
+            f"({aligned}/{total} indicators aligned). Action: {action}."
+        )
+
+    if action is None and confidence < 0.45:
         return (
             "Combined interpretation suggests insufficient conviction to act — "
             "the risk-reward profile does not meet minimum thresholds. Action: HOLD."
@@ -297,6 +313,7 @@ def build_explanation(
     stoch_val: float,
     atr_percentile: float,
     confidence: float = 0.5,
+    action: str = None,
 ) -> str:
     """
     Builds a structured, human-readable trading explanation.
@@ -352,6 +369,6 @@ def build_explanation(
     lines.append(vol_phrase)
 
     # 8. Synthesis conclusion
-    lines.append(_build_conclusion(signals, confidence))
+    lines.append(_build_conclusion(signals, confidence, action))
 
     return " ".join(lines)

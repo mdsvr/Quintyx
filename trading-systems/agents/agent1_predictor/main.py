@@ -118,6 +118,7 @@ def run(symbol, mode="SAFE", allow_network=False, precomputed_df=None):
         confidence     = confidence,
         atr_percentile = atr_percentile,
         raw_indicators = raw_indicators,
+        action         = action,
     )
 
     # --- Step 8: Build Validated Prediction Object ---

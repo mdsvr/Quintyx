@@ -45,7 +45,7 @@ class LLMRouter:
         with open(config_path, "r") as f:
             return json.load(f)["intelligence"]
 
-    def generate_reasoning(self, symbol, regime, signals, confidence, atr_percentile, raw_indicators=None):
+    def generate_reasoning(self, symbol, regime, signals, confidence, atr_percentile, raw_indicators=None, action=None):
         """
         Main entry point for generating descriptive reasoning.
         Priority:
@@ -56,11 +56,13 @@ class LLMRouter:
         Args:
             raw_indicators (dict, optional): Raw indicator values for use in
                 offline explanation_builder. Keys: rsi, macd, macd_signal, stoch_rsi.
+            action (str, optional): The action the engine actually chose (BUY/SELL/HOLD).
+                The deterministic text follows it instead of re-deriving a direction.
         """
         # Safety: Block network if not explicitly allowed via CLI
         if not self.allow_network:
             logger.info("LLM Network disabled - Using deterministic (local) fallback reasoning.")
-            return self._fallback_reasoning(symbol, regime, signals, confidence, atr_percentile, raw_indicators)
+            return self._fallback_reasoning(symbol, regime, signals, confidence, atr_percentile, raw_indicators, action=action)
 
 
         # Cascade: try each provider in order, fallback to next on failure
@@ -90,7 +92,7 @@ class LLMRouter:
 
         # All providers failed — use deterministic
         logger.warning("All LLM providers failed or unavailable. Using deterministic reasoning.")
-        return self._fallback_reasoning(symbol, regime, signals, confidence, atr_percentile, raw_indicators=raw_indicators)
+        return self._fallback_reasoning(symbol, regime, signals, confidence, atr_percentile, raw_indicators=raw_indicators, action=action)
 
     def _openai_reasoning(self, symbol, regime, signals, confidence):
         """Calls OpenAI GPT-4o-mini to explain the trading signal."""
@@ -209,7 +211,7 @@ class LLMRouter:
             logger.error(f"Gemini reasoning failed: {e}")
             raise
 
-    def _fallback_reasoning(self, symbol, regime, signals, confidence, atr_percentile, raw_indicators=None):
+    def _fallback_reasoning(self, symbol, regime, signals, confidence, atr_percentile, raw_indicators=None, action=None):
         """
         Deterministic 'Safety Net' for reasoning.
         Uses the structured explanation_builder when available for rich offline narratives.
@@ -231,6 +233,7 @@ class LLMRouter:
                     stoch_val      = raw_indicators.get("stoch_rsi", 0.5),
                     atr_percentile = atr_percentile,
                     confidence     = confidence,
+                    action         = action,
                 )
             except Exception as e:
                 logger.warning(f"explanation_builder failed: {e}. Falling back to minimal summary.")
@@ -251,15 +254,17 @@ class LLMRouter:
             f"3. Confidence: {confidence:.3f} ({confidence * 100:.1f}%).\n"
         )
 
-        direction_sum = sum(signals.values())
-        if confidence < 0.55:
-            reasoning += "-> Conclusion: Market noise/uncertainty is high. Action prioritized as HOLD."
-        elif direction_sum > 0:
+        # Follow the engine's actual decision; only derive one when none was passed
+        if action is None:
+            from fusion_engine.confidence import weighted_direction
+            score = weighted_direction(signals, regime)
+            action = "HOLD" if confidence < 0.55 or score == 0 else "BUY" if score > 0 else "SELL"
+        if action == "BUY":
             reasoning += "-> Conclusion: Indicators show bullish momentum/trend alignment. Action: BUY."
-        elif direction_sum < 0:
+        elif action == "SELL":
             reasoning += "-> Conclusion: Indicators show bearish pressure/reversion potential. Action: SELL."
         else:
-            reasoning += "-> Conclusion: Signals are net-neutral. Action: HOLD."
+            reasoning += "-> Conclusion: No sufficiently confident or decisive direction. Action: HOLD."
 
         return reasoning
 

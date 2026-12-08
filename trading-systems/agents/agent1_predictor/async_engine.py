@@ -69,8 +69,10 @@ def _regime_signals_worker(df, symbol: str):
     """Synchronous regime classification and signal generation."""
     from fusion_engine.regime import classify_regime
     from fusion_engine.strategy_engine import generate_signals
-    regime, hurst = classify_regime(df)
-    signals = generate_signals(df, regime)
+    from model_config import load_config
+    config = load_config()    # same model overrides decide() uses
+    regime, hurst = classify_regime(df, config)
+    signals = generate_signals(df, regime, config)
     return regime, hurst, signals
 
 

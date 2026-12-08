@@ -85,6 +85,20 @@ Run them from this folder, since the tests import modules relative to their own 
 
 ---
 
+## 📈 Backtesting & Tuning
+
+`backtest/` replays historical candles bar by bar through `decision.decide()`, the same function `main.py` runs live. Orders fill at the next bar's open, with fees and slippage (`model.backtest` in `config.json`). `check_no_lookahead` runs first on every symbol.
+```powershell
+# Baseline: legacy unweighted direction vs regime-weighted direction, calibration table, per-signal edge
+python -m backtest.run --symbols AAPL MSFT SPY --interval 1h --period 730d --bars-per-year 1764
+
+# Walk-forward tuning with a sealed hold-out; writes a candidate config (never config.json)
+python -m backtest.run --symbols AAPL MSFT SPY --interval 1h --period 730d --tune --out tuned.json
+```
+All tunable constants (signal weights, confidence factors, regime thresholds, ATR multiples, MTF filter, sizing, costs, isotonic calibration knots) live in `config.json` under `model`. Adopt a tuned config only if the run says `ADOPT`, meaning it beat the baseline on the hold-out. Execution stays in paper mode: the real switch is `ALPACA_BASE_URL`, and `ExecutionAgent` refuses any non-paper endpoint.
+
+---
+
 ## 📡 Live Streaming Mode (Phase 5)
 
 If you want to observe the AI analyzing a stock in real-time as ticks hit the exchange:

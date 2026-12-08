@@ -8,17 +8,7 @@ The output is a number from 0.0 to 1.0 (shown as 0% to 100%).
   Below 0.55 (55%) → Agent says HOLD (not confident enough to act)
   Above 0.55 (55%) → Agent can consider BUY or SELL
 
-UPGRADE v2: FULL-RANGE PROBABILISTIC CONFIDENCE ENGINE
-  Previously: scores clustered in 50–75 due to compressed raw inputs.
-  Now:        scores dynamically span 0–100 based on signal conviction.
-
-  Key improvements:
-    1. Signal Magnitude Factor  — rewards unanimously strong signals
-    2. Raw composite scaled 1.5× — spreads sigmoid input across full range
-    3. Volatile regime           — 4th regime for spike/crisis markets
-    4. Regime penalty for noise  — random/volatile markets get steep cuts
-
-SIGNAL WEIGHTS BY REGIME:
+SIGNAL WEIGHTS BY REGIME (defaults, overridable in config.json → model.weights):
   ┌───────────────┬────────┬──────────┬─────────────┬────────┬───────────┐
   │ Regime        │ Trend  │ Momentum │ Mean Rev    │ Volume │ Stoch RSI │
   ├───────────────┼────────┼──────────┼─────────────┼────────┼───────────┤
@@ -32,147 +22,136 @@ HOW IT WORKS — 8 factors combined:
   1. Weighted Signal Strength  — Regime-appropriate signal consensus
   2. Signal Magnitude          — How strong are the signals (not just direction)?
   3. Directional Consensus     — Are all signals pointing the same way?
-  4. Dispersion Penalty        — Punish contradictory signals
+  4. Dispersion Penalty        — Punish contradictory signals (weighted by regime)
   5. Regime Factor             — Trending gets boost; volatile/random get cuts
   6. Volatility Adjustment     — Extreme volatility penalised
   7. Trend Alignment Bonus     — Bonus when regime and trend signal align
-  8. Sigmoid Clamp (scaled)    — 1.5× scaling for full dynamic range
+  8. Sigmoid Clamp (scaled)    — scaling for full dynamic range
+
+Direction is taken from the SAME weighted sum (see weighted_direction), so the
+side of the trade and the conviction in it can never disagree.
+
+Every constant comes from model_config (config.json → "model"); the module
+level REGIME_WEIGHTS / DEFAULT_WEIGHTS are kept for backwards compatibility.
 """
 
 import math
 
+from model_config import DEFAULT_MODEL, SIGNAL_KEYS, model_cfg as _model_cfg
 
-# ── Regime-specific signal weights ────────────────────────────────────────────
-REGIME_WEIGHTS = {
-    "trending": {
-        "trend":          0.40,   # Following the trend is most reliable here
-        "momentum":       0.25,   # MACD/RSI confirm the trend
-        "mean_reversion": 0.10,   # Low weight: mean reversion fights the trend
-        "volume":         0.15,   # Volume confirms institutional participation
-        "stoch_rsi":      0.10,   # Useful but less critical in trending markets
-    },
-    "mean_reverting": {
-        "trend":          0.15,   # Low: trend signals are misleading here
-        "momentum":       0.20,   # Moderate: momentum shows reversal speed
-        "mean_reversion": 0.35,   # High: Bollinger Band signals most reliable
-        "volume":         0.15,   # Volume flow confirms reversals
-        "stoch_rsi":      0.15,   # Excellent for timing bounces
-    },
-    "volatile": {
-        "trend":          0.10,   # Trend is meaningless in a spike/crisis
-        "momentum":       0.15,   # Momentum signal is noisy during spikes
-        "mean_reversion": 0.35,   # Snap-backs are the dominant pattern
-        "volume":         0.25,   # Volume expansion is the key crisis signal
-        "stoch_rsi":      0.15,   # Useful for timing reversal entry
-    },
-    "random": {
-        "trend":          0.20,   # Equal weights — no regime advantage
-        "momentum":       0.20,
-        "mean_reversion": 0.20,
-        "volume":         0.20,
-        "stoch_rsi":      0.20,
-    },
-}
-
-# Default weights (equal) used when regime is unknown or signal key is missing
-DEFAULT_WEIGHTS = {k: 0.20 for k in ["trend", "momentum", "mean_reversion", "volume", "stoch_rsi"]}
+# Backwards-compatible views of the default weights
+REGIME_WEIGHTS = DEFAULT_MODEL["weights"]
+DEFAULT_WEIGHTS = {k: 0.20 for k in SIGNAL_KEYS}
 
 
-def compute_confidence(signals: dict, regime: str, atr_percentile: float) -> float:
+def _weights_for(regime: str, mcfg: dict) -> dict:
+    return mcfg["weights"].get(regime, DEFAULT_WEIGHTS)
+
+
+def weighted_direction(signals: dict, regime: str, cfg: dict = None) -> float:
+    """
+    Signed regime-weighted signal sum — the quantity that drives confidence.
+
+    > 0 means BUY, < 0 means SELL. With model.direction_mode == "legacy_sum" it
+    falls back to the original unweighted sum so old behaviour can be replayed.
+    """
+    mcfg = _model_cfg(cfg)
+    if not signals:
+        return 0.0
+    if mcfg["direction_mode"] == "legacy_sum":
+        return float(sum(signals.values()))
+    weights = _weights_for(regime, mcfg)
+    return float(sum(signals.get(k, 0) * w for k, w in weights.items()))
+
+
+def compute_confidence(signals: dict, regime: str, atr_percentile: float, cfg: dict = None) -> float:
     """
     Calculates a regime-weighted conviction score (0.0–1.0) for the proposed trade.
 
-    v2 improvements:
-    - Signal magnitude factor rewards strong unambiguous signals
-    - 1.5× scaling of raw composite pushes sigmoid into its full dynamic range
-    - 4th 'volatile' regime with appropriate weights and steep penalty
-    - Output now dynamically spans 0.0–1.0 (was clustered at 0.50–0.75)
-
     Args:
         signals        (dict):  5 technical signals from strategy_engine.py
-                                e.g. {"trend": 1, "momentum": 0.6, "mean_reversion": 0,
-                                      "volume": 1, "stoch_rsi": -1}
         regime         (str):   "trending" | "mean_reverting" | "volatile" | "random"
         atr_percentile (float): 0–1 where current volatility sits vs recent history
+        cfg            (dict):  Optional full config (uses its "model" section)
 
     Returns:
         float: Confidence score rounded to 3 decimal places, range 0.0–1.0.
-               Multiply by 100 for percentage display.
     """
     # ── Early exit if no signals at all ──────────────────────────────────────
     if not signals or not any(signals.values()):
         return 0.0
 
-    # ── Get regime-appropriate weights ────────────────────────────────────────
-    weights = REGIME_WEIGHTS.get(regime, DEFAULT_WEIGHTS)
+    mcfg = _model_cfg(cfg)
+    c = mcfg["confidence"]
+    weights = _weights_for(regime, mcfg)
 
     # ── Factor 1: Regime-Weighted Signal Strength ─────────────────────────────
-    weighted_vals = []
-    for key, weight in weights.items():
-        val = signals.get(key, 0)
-        weighted_vals.append(val * weight)
-
+    weighted_vals = [signals.get(key, 0) * weight for key, weight in weights.items()]
     weighted_sum = sum(weighted_vals)
 
     # ── Factor 2: Signal Magnitude ────────────────────────────────────────────
-    # Rewards signals that are strongly positive or negative (not just directional).
-    # Absolute weighted sum / maximum possible weighted sum → 0.0 to 1.0.
-    # A signal of 0.6 * weight 0.4 contributes 0.24 vs a binary 1 * 0.4 = 0.40.
-    # This factor expands the range for strong-conviction readings.
-    max_possible = sum(abs(w) for w in weights.values())  # = 1.0 when weights sum to 1
+    max_possible = sum(abs(w) for w in weights.values())
     abs_weighted = sum(abs(v) for v in weighted_vals)
     signal_magnitude = abs_weighted / (max_possible + 1e-9)
 
     # ── Factor 3: Directional Consensus ──────────────────────────────────────
-    # How much do signals AGREE on direction? Perfect agreement = 1.0
     consensus = abs(weighted_sum) / (abs_weighted + 1e-9)
 
     # ── Factor 4: Dispersion Penalty ─────────────────────────────────────────
-    # High variance = contradictory signals = noisy market
-    vals = list(signals.values())
-    mean_val = sum(vals) / len(vals) if vals else 0
-    variance = sum((v - mean_val) ** 2 for v in vals) / (len(vals) + 1e-9)
-    dispersion_penalty = 1 - min(variance * 0.5, 0.8)   # Max 80% penalty
+    # Variance of the signals around their regime-weighted mean, so it agrees
+    # with the weighted consensus instead of treating every signal equally.
+    total_w = sum(weights.values()) or 1.0
+    mean_val = sum(signals.get(k, 0) * w for k, w in weights.items()) / total_w
+    variance = sum(w * (signals.get(k, 0) - mean_val) ** 2 for k, w in weights.items()) / total_w
+    dispersion_penalty = 1 - min(variance * c["dispersion_scale"], c["dispersion_max_penalty"])
 
     # ── Factor 5: Regime Multiplier ───────────────────────────────────────────
-    regime_factor = {
-        "trending":       1.10,   # 10% boost — clear structure
-        "mean_reverting": 1.05,   # 5% boost — structure present, harder to time
-        "volatile":       0.60,   # 40% penalty — spike/crisis, low reliability
-        "random":         0.72,   # 28% penalty — no structure
-    }.get(regime, 0.72)
+    regime_factor = c["regime_factor"].get(regime, c["default_regime_factor"])
 
     # ── Factor 6: Volatility Adjustment ──────────────────────────────────────
-    if atr_percentile > 0.95:
-        vol_factor = 0.65    # Extreme volatility: crash/spike risk
-    elif atr_percentile > 0.80:
-        vol_factor = 0.85    # Elevated but manageable
-    elif atr_percentile < 0.05:
-        vol_factor = 0.75    # Dead market: illiquid, hard to fill
+    if atr_percentile > c["vol_extreme_pct"]:
+        vol_factor = c["vol_extreme_factor"]
+    elif atr_percentile > c["vol_high_pct"]:
+        vol_factor = c["vol_high_factor"]
+    elif atr_percentile < c["vol_dead_pct"]:
+        vol_factor = c["vol_dead_factor"]
     else:
-        vol_factor = 1.0     # Normal range
+        vol_factor = 1.0
 
     # ── Factor 7: Trend Alignment Bonus ──────────────────────────────────────
     if regime == "trending" and signals.get("trend", 0) != 0:
-        alignment_bonus = 1.08    # 8% bonus for perfect regime-signal alignment
+        alignment_bonus = c["alignment_bonus"]
     else:
         alignment_bonus = 1.0
 
-    # ── Factor 8: Raw Composite Score (scaled for full sigmoid range) ──────────
-    # consensus   × magnitude gives a richer raw score than consensus alone.
-    # Scaling by 1.5× spreads the sigmoid input from its previous [0.3–0.7]
-    # compression zone into [0.45–1.05], unlocking scores from ~10% to ~95%.
+    # ── Factor 8: Raw Composite Score ─────────────────────────────────────────
     raw_conf = (
-        consensus          *   # Directional agreement (key driver)
-        signal_magnitude   *   # Strength of signals (NEW: range expander)
-        dispersion_penalty *   # Penalise contradictory signals
-        regime_factor      *   # Regime type multiplier
-        vol_factor         *   # Volatility safety adjustment
-        alignment_bonus        # Regime-trend alignment bonus
-    ) * 1.5                    # Scale factor: unlocks full sigmoid range
+        consensus * signal_magnitude * dispersion_penalty
+        * regime_factor * vol_factor * alignment_bonus
+    ) * c["scale"]
 
     # ── Sigmoid Stabilization ────────────────────────────────────────────────
-    # k=6 gives a steeper S-curve: scores cluster decisively below 0.4 or above 0.6
-    stabilized = 1 / (1 + math.exp(-6 * (raw_conf - 0.5)))
+    stabilized = 1 / (1 + math.exp(-c["sigmoid_k"] * (raw_conf - c["sigmoid_mid"])))
 
     return round(min(stabilized, 1.0), 3)
+
+
+def apply_calibration(confidence: float, cfg: dict = None) -> float:
+    """
+    Map raw confidence to a calibrated win probability using the isotonic knots
+    stored in model.calibration (piecewise-linear). Identity when no knots exist.
+    """
+    cal = _model_cfg(cfg)["calibration"]
+    xs, ys = cal.get("x") or [], cal.get("y") or []
+    if not xs or len(xs) != len(ys):
+        return confidence
+    if confidence <= xs[0]:
+        return round(float(ys[0]), 3)
+    if confidence >= xs[-1]:
+        return round(float(ys[-1]), 3)
+    for i in range(1, len(xs)):
+        if confidence <= xs[i]:
+            span = xs[i] - xs[i - 1]
+            t = (confidence - xs[i - 1]) / span if span else 0.0
+            return round(float(ys[i - 1] + t * (ys[i] - ys[i - 1])), 3)
+    return confidence

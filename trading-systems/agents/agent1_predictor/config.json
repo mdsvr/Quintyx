@@ -28,7 +28,6 @@
     "atr_percentile_max": 0.95
   },
   "execution": {
-    "paper_trade": false,
     "execution_mode": "paper",
     "allow_network": false
   },
@@ -41,5 +40,95 @@
     "interval": "15m",
     "period": "15d",
     "market_data_provider": "fyers"
+  },
+  "model": {
+    "direction_mode": "weighted",
+    "weights": {
+      "trending": {
+        "trend": 0.4,
+        "momentum": 0.25,
+        "mean_reversion": 0.1,
+        "volume": 0.15,
+        "stoch_rsi": 0.1
+      },
+      "mean_reverting": {
+        "trend": 0.15,
+        "momentum": 0.2,
+        "mean_reversion": 0.35,
+        "volume": 0.15,
+        "stoch_rsi": 0.15
+      },
+      "volatile": {
+        "trend": 0.1,
+        "momentum": 0.15,
+        "mean_reversion": 0.35,
+        "volume": 0.25,
+        "stoch_rsi": 0.15
+      },
+      "random": {
+        "trend": 0.2,
+        "momentum": 0.2,
+        "mean_reversion": 0.2,
+        "volume": 0.2,
+        "stoch_rsi": 0.2
+      }
+    },
+    "signals": {
+      "trend_mode": "binary",
+      "trend_gap_scale": 0.01,
+      "stoch_upper": 0.8,
+      "stoch_lower": 0.2
+    },
+    "confidence": {
+      "regime_factor": {
+        "trending": 1.1,
+        "mean_reverting": 1.05,
+        "volatile": 0.6,
+        "random": 0.72
+      },
+      "default_regime_factor": 0.72,
+      "vol_extreme_pct": 0.95,
+      "vol_extreme_factor": 0.65,
+      "vol_high_pct": 0.8,
+      "vol_high_factor": 0.85,
+      "vol_dead_pct": 0.05,
+      "vol_dead_factor": 0.75,
+      "alignment_bonus": 1.08,
+      "dispersion_scale": 0.5,
+      "dispersion_max_penalty": 0.8,
+      "scale": 1.5,
+      "sigmoid_k": 6.0,
+      "sigmoid_mid": 0.5
+    },
+    "regime": {
+      "hurst_trending": 0.55,
+      "hurst_mean_reverting": 0.45,
+      "volatile_atr_mult": 2.0,
+      "volatile_atr_window": 50
+    },
+    "calibration": {
+      "x": [],
+      "y": []
+    },
+    "mtf": {
+      "enabled": false,
+      "rule": "1h",
+      "ema_fast": 10,
+      "ema_slow": 30
+    },
+    "sizing": {
+      "mode": "fixed",
+      "ref_atr_pct": 0.5,
+      "min_scale": 0.25
+    },
+    "backtest": {
+      "fee_bps": 2.0,
+      "slippage_bps": 3.0,
+      "max_hold_bars": 40,
+      "window_bars": 200,
+      "atr_window": 200,
+      "attribution_horizon_bars": 10,
+      "bars_per_year": 6552
+    }
   }
 }

@@ -1,0 +1,6 @@
+# Optional at runtime — the agent falls back gracefully when these are absent.
+redis==5.2.1
+fyers-apiv3==3.1.7
+alpaca-trade-api==3.2.0
+google-genai==1.2.0
+openai==1.59.9

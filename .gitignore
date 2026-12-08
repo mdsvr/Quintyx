@@ -39,3 +39,6 @@ Future vision/trading-systems/agents/agent1_predictor/logs/
 FYERS Claude Desktop Installer/
 *.exe
 *.dll
+
+# Backtest candle cache
+trading-systems/agents/agent1_predictor/backtest/cache/

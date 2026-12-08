@@ -50,10 +50,9 @@ def test_every_module_imports():
         "config", "logger", "validator", "guardian", "execution_agent",
         "indicator_engine.indicators", "indicator_engine.feature_engine",
         "fusion_engine.confidence", "fusion_engine.regime", "fusion_engine.strategy_engine",
-        "fusion_engine.confidence_model", "fusion_engine.regime_detector",
         "reasoning_engine.explanation_builder", "reasoning_engine.llm_reasoner",
         "data_layer.live_market_feed", "data_layer.websocket_client",
-        "cache_layer.redis_manager", "async_engine", "main",
+        "cache_layer.redis_manager", "async_engine", "decision", "model_config", "backtest.engine", "main",
     ]:
         importlib.import_module(name)
 

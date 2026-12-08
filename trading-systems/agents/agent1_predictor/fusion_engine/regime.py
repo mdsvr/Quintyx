@@ -27,6 +27,8 @@ Used by: main.py → passed to confidence.py and llm_reasoner.py
 import numpy as np
 import pandas as pd
 
+from model_config import model_cfg as _model_cfg
+
 
 def calculate_hurst_exponent(series, max_lag=20):
     """
@@ -82,7 +84,7 @@ def calculate_hurst_exponent(series, max_lag=20):
         return 0.5   # Any unexpected error → call it random
 
 
-def classify_regime(df):
+def classify_regime(df, cfg=None):
     """
     Classifies the current market environment into one of 4 regimes.
 
@@ -107,13 +109,14 @@ def classify_regime(df):
     """
     if 'close' not in df.columns:
         raise ValueError("classify_regime requires a DataFrame with a 'close' column.")
+    rcfg = _model_cfg(cfg)["regime"]
     close_series = df['close'].values
     hurst = calculate_hurst_exponent(close_series)
 
     # ── Hurst-based primary classification ────────────────────────────────────
-    if hurst > 0.55:
+    if hurst > rcfg['hurst_trending']:
         regime = "trending"
-    elif hurst < 0.45:
+    elif hurst < rcfg['hurst_mean_reverting']:
         regime = "mean_reverting"
     else:
         regime = "random"
@@ -125,9 +128,9 @@ def classify_regime(df):
     if 'atr' in df.columns:
         atr_series   = df['atr'].dropna()
         if len(atr_series) >= 10:
-            atr_mean_50  = atr_series.rolling(min(50, len(atr_series))).mean().iloc[-1]
+            atr_mean_50  = atr_series.rolling(min(rcfg['volatile_atr_window'], len(atr_series))).mean().iloc[-1]
             atr_current  = atr_series.iloc[-1]
-            if atr_mean_50 > 0 and atr_current > 2.0 * atr_mean_50:
+            if atr_mean_50 > 0 and atr_current > rcfg['volatile_atr_mult'] * atr_mean_50:
                 regime = "volatile"
 
     return regime, round(hurst, 3)

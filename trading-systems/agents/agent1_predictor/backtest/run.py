@@ -12,7 +12,7 @@ From the agent1_predictor folder:
   # Local candles instead of yfinance
   python -m backtest.run --csv RELIANCE=data/reliance_15m.csv --interval 15m
 
-Use --bars-per-year to match the interval (1h US equities ≈ 1764, 15m NSE ≈ 6552).
+bars_per_year is derived from --interval (1h = 1764, 15m = 6552); --bars-per-year overrides it.
 All reported numbers are on bars the parameters were not chosen on: baseline
 runs use fixed defaults, tuned runs report walk-forward out-of-sample and a
 hold-out that tuning never saw.
@@ -32,6 +32,10 @@ from backtest.engine import PreparedData, check_no_lookahead, signal_attribution
 from backtest.metrics import format_summary
 from backtest.walkforward import pooled_eval, walk_forward
 from model_config import load_config, set_path
+
+# Bars per trading year by interval (US equity hours; override with --bars-per-year)
+BARS_PER_YEAR = {"1d": 252, "1h": 7 * 252, "60m": 7 * 252, "30m": 13 * 252,
+                 "15m": 26 * 252, "5m": 78 * 252}
 
 DEFAULT_GRID = {
     "guardian.confidence_threshold": [0.5, 0.55, 0.6, 0.65, 0.7],
@@ -68,8 +72,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     config = load_config(args.config)
-    if args.bars_per_year:
-        set_path(config, "model.backtest.bars_per_year", args.bars_per_year)
+    bpy = args.bars_per_year or BARS_PER_YEAR.get(args.interval)
+    if bpy:
+        set_path(config, "model.backtest.bars_per_year", bpy)
 
     datasets = {}
     for sym in args.symbols:

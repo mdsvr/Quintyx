@@ -300,3 +300,31 @@ def test_explanation_follows_the_engine_action():
             assert "SELL" not in text
         if action == "SELL":
             assert "BUY" not in text
+
+
+# ── Paper-only execution guard ───────────────────────────────────────────────
+
+def _agent_with_url(monkeypatch, url):
+    import execution_agent
+    made = []
+    monkeypatch.setattr(execution_agent, "REST", lambda **kw: made.append(kw) or object())
+    monkeypatch.setattr(execution_agent.Config, "ALPACA_BASE_URL", url)
+    return execution_agent.ExecutionAgent(allow_network=True), made
+
+
+def test_paper_endpoint_gets_a_client(monkeypatch):
+    agent, made = _agent_with_url(monkeypatch, "https://paper-api.alpaca.markets")
+    assert agent.api is not None and len(made) == 1
+
+
+def test_live_endpoint_is_refused(monkeypatch):
+    agent, made = _agent_with_url(monkeypatch, "https://api.alpaca.markets")
+    assert agent.api is None and not made
+
+
+def test_urls_that_merely_contain_paper_are_refused(monkeypatch):
+    for url in ("https://api.alpaca.markets/?paper", "https://paper.example.com",
+                "https://paper-api.alpaca.markets.evil.com", "http://paper-api.alpaca.markets",
+                "https://api.alpaca.markets/paper-api.alpaca.markets", "", None):
+        agent, made = _agent_with_url(monkeypatch, url)
+        assert agent.api is None and not made, url

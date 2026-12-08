@@ -30,6 +30,7 @@ Used by: main.py (currently disabled; reserved for future use)
 
 import json
 import os
+from urllib.parse import urlparse
 from config import Config
 from logger import get_logger
 
@@ -42,6 +43,17 @@ except ImportError:
     REST = None    # Execution will be silently skipped if library is missing
 
 logger = get_logger()
+
+PAPER_HOST = "paper-api.alpaca.markets"
+
+
+def is_paper_endpoint(url) -> bool:
+    """Strict check: https and exactly Alpaca's paper host. A substring match is not enough."""
+    try:
+        parsed = urlparse(url or "")
+        return parsed.scheme == "https" and parsed.hostname == PAPER_HOST
+    except ValueError:
+        return False
 
 
 class ExecutionAgent:
@@ -69,10 +81,10 @@ class ExecutionAgent:
 
         # Only initialize the trading connection if network access is explicitly allowed
         # AND the Alpaca library is installed
-        if allow_network and REST and "paper" not in (Config.ALPACA_BASE_URL or ""):
+        if allow_network and REST and not is_paper_endpoint(Config.ALPACA_BASE_URL):
             # Paper mode is decided by this endpoint, not by config.json. Refuse anything else.
             logger.error(
-                f"Execution DISABLED: ALPACA_BASE_URL={Config.ALPACA_BASE_URL!r} is not a paper endpoint."
+                f"Execution DISABLED: ALPACA_BASE_URL={Config.ALPACA_BASE_URL!r} is not https://paper-api.alpaca.markets."
             )
         elif allow_network and REST:
             self.api = REST(
